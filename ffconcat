@@ -1,0 +1,21 @@
+#!/bin/bash
+
+INPUT=__FFMPEG_INPUT__
+
+if [ -z "$1" ]
+then 
+	OUTPUT_PATH=output.mp4
+else 
+	OUTPUT_PATH="$1"
+fi
+
+rm -f $INPUT
+
+for f in `ls *.MP4` `ls *.mp4`
+do 
+	echo "file '$f'" >> $INPUT 
+done
+
+ffmpeg -f concat -safe 0 -i $INPUT -c copy "$OUTPUT_PATH"
+
+rm -f $INPUT
