@@ -1,21 +1,240 @@
 #!/bin/bash
 
-INPUT=__FFMPEG_INPUT__
+# ffconcat - Concatenate video files using FFmpeg
+# Usage: ffconcat [OPTIONS] [OUTPUT_FILE]
 
-if [ -z "$1" ]
-then 
-	OUTPUT_PATH=output.mp4
-else 
-	OUTPUT_PATH="$1"
-fi
+set -e  # Exit on any error
 
-rm -f $INPUT
+# Default values
+OUTPUT_PATH="output.mp4"
+VERBOSE=false
+HELP=false
+DELETE_TEMP=true
+SUPPORTED_EXTENSIONS=("mp4" "MP4" "avi" "AVI" "mov" "MOV" "mkv" "MKV" "wmv" "WMV" "flv" "FLV" "webm" "WEBM")
 
-for f in `ls *.MP4` `ls *.mp4`
-do 
-	echo "file '$f'" >> $INPUT 
-done
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
 
-ffmpeg -f concat -safe 0 -i $INPUT -c copy "$OUTPUT_PATH"
+# Print colored output
+print_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
+print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
+print_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
+print_error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 
-rm -f $INPUT
+# Show help
+show_help() {
+    cat << EOF
+ffconcat - Concatenate video files using FFmpeg
+
+USAGE:
+    ffconcat [OPTIONS] [OUTPUT_FILE]
+
+OPTIONS:
+    -h, --help          Show this help message
+    -v, --verbose       Enable verbose output
+    -k, --keep-temp     Keep temporary concat file
+    -f, --format EXT    Only include files with specific extension (e.g., mp4)
+
+ARGUMENTS:
+    OUTPUT_FILE         Output filename (default: output.mp4)
+
+EXAMPLES:
+    ffconcat                           # Creates output.mp4 from all video files
+    ffconcat my_movie.mp4             # Creates my_movie.mp4
+    ffconcat -f mp4 result.mp4        # Only concatenate .mp4 files
+    ffconcat -v --keep-temp final.mp4 # Verbose mode, keep temp file
+
+SUPPORTED FORMATS:
+    ${SUPPORTED_EXTENSIONS[*]}
+
+EOF
+}
+
+# Check if ffmpeg is available
+check_ffmpeg() {
+    if ! command -v ffmpeg &> /dev/null; then
+        print_error "ffmpeg is not installed or not in PATH"
+        print_info "Please install ffmpeg: https://ffmpeg.org/download.html"
+        exit 1
+    fi
+}
+
+# Parse command line arguments
+parse_args() {
+    local format_filter=""
+
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -h|--help)
+                show_help
+                exit 0
+                ;;
+            -v|--verbose)
+                VERBOSE=true
+                shift
+                ;;
+            -k|--keep-temp)
+                DELETE_TEMP=false
+                shift
+                ;;
+            -f|--format)
+                format_filter="$2"
+                shift 2
+                ;;
+            -*)
+                print_error "Unknown option: $1"
+                show_help
+                exit 1
+                ;;
+            *)
+                OUTPUT_PATH="$1"
+                shift
+                ;;
+        esac
+    done
+
+    # Filter extensions if format specified
+    if [[ -n "$format_filter" ]]; then
+        SUPPORTED_EXTENSIONS=("$format_filter" "${format_filter^^}")
+    fi
+}
+
+# Find video files
+find_video_files() {
+    local files=()
+    local found_files=()
+
+    for ext in "${SUPPORTED_EXTENSIONS[@]}"; do
+        while IFS= read -r -d '' file; do
+            found_files+=("$file")
+        done < <(find . -maxdepth 1 -name "*.$ext" -type f -print0 2>/dev/null | sort -z)
+    done
+
+    # Remove duplicates and sort
+    mapfile -t files < <(printf '%s\n' "${found_files[@]}" | sort -u)
+
+    echo "${files[@]}"
+}
+
+# Create concat file
+create_concat_file() {
+    local temp_file="$1"
+    shift
+    local files=("$@")
+
+    if [[ ${#files[@]} -eq 0 ]]; then
+        print_error "No video files found in current directory"
+        print_info "Supported extensions: ${SUPPORTED_EXTENSIONS[*]}"
+        exit 1
+    fi
+
+    print_info "Found ${#files[@]} video file(s)"
+
+    > "$temp_file"  # Create empty file
+
+    for file in "${files[@]}"; do
+        if [[ ! -f "$file" ]]; then
+            print_warning "File not found: $file"
+            continue
+        fi
+
+        if [[ $VERBOSE == true ]]; then
+            print_info "Adding: $file"
+        fi
+
+        # Escape single quotes in filename for ffmpeg
+        local escaped_file="${file//\'/\'\\\'\'}"
+        echo "file '$escaped_file'" >> "$temp_file"
+    done
+
+    if [[ ! -s "$temp_file" ]]; then
+        print_error "No valid video files found"
+        exit 1
+    fi
+}
+
+# Main concatenation function
+concatenate_videos() {
+    local temp_file="$1"
+    local output_file="$2"
+
+    print_info "Concatenating videos to: $output_file"
+
+    local ffmpeg_cmd=(
+        "ffmpeg"
+        "-f" "concat"
+        "-safe" "0"
+        "-i" "$temp_file"
+        "-c" "copy"
+        "$output_file"
+    )
+
+    if [[ $VERBOSE == true ]]; then
+        "${ffmpeg_cmd[@]}" 2>&1
+    else
+        "${ffmpeg_cmd[@]}" -loglevel error 2>&1
+    fi
+
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        print_success "Concatenation completed: $output_file"
+    else
+        print_error "FFmpeg failed with exit code $exit_code"
+        exit $exit_code
+    fi
+}
+
+# Cleanup function
+cleanup() {
+    local temp_file="$1"
+    if [[ $DELETE_TEMP == true && -f "$temp_file" ]]; then
+        rm -f "$temp_file"
+        if [[ $VERBOSE == true ]]; then
+            print_info "Removed temporary file: $temp_file"
+        fi
+    elif [[ $DELETE_TEMP == false && -f "$temp_file" ]]; then
+        print_info "Temporary concat file saved: $temp_file"
+    fi
+}
+
+# Main function
+main() {
+    parse_args "$@"
+    check_ffmpeg
+
+    # Create unique temporary file
+    local temp_file
+    temp_file=$(mktemp "${TMPDIR:-/tmp}/ffconcat_XXXXXX.txt")
+
+    # Set up cleanup trap
+    trap "cleanup '$temp_file'" EXIT
+
+    # Find video files
+    local video_files
+    mapfile -t video_files < <(find_video_files)
+
+    # Create concat file
+    create_concat_file "$temp_file" "${video_files[@]}"
+
+    # Check if output file already exists
+    if [[ -f "$OUTPUT_PATH" ]]; then
+        print_warning "Output file '$OUTPUT_PATH' already exists"
+        read -p "Overwrite? (y/N): " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Operation cancelled"
+            exit 0
+        fi
+    fi
+
+    # Concatenate videos
+    concatenate_videos "$temp_file" "$OUTPUT_PATH"
+}
+
+# Run main function with all arguments
+main "$@"
